@@ -120,6 +120,11 @@ async function saveRecords(r, recs) {
   for (const x of recs) { if (x.status === 'PENDENTE') pend[x.id] = monthOf(x.data); else notPend.push(x.id); }
   if (Object.keys(pend).length) await hsetChunk(r, 'pend', pend);
   for (let i = 0; i < notPend.length; i += 500) await r.hdel('pend', ...notPend.slice(i, i + 500));
+  // em revisão (devolvidos à operação)
+  const rev = {}; const notRev = [];
+  for (const x of recs) { if (x.status === 'REVISAO') rev[x.id] = monthOf(x.data); else notRev.push(x.id); }
+  if (Object.keys(rev).length) await hsetChunk(r, 'rev', rev);
+  for (let i = 0; i < notRev.length; i += 500) await r.hdel('rev', ...notRev.slice(i, i + 500));
 }
 
 async function getRefs(r, refs) {
@@ -137,7 +142,7 @@ async function getRefs(r, refs) {
 function clean(rec) {
   const allowed = ['id', 'tipo', 'canal', 'canalAuto', 'nf', 'data', 'hora', 'motivo', 'valor', 'peso', 'motorista', 'placa',
     'transportadora', 'conferente', 'turno', 'status', 'obs', 'nfd', 'dataEmissao', 'dataEntrega', 'orEntrada',
-    'dataRetornoEstoque', 'canalReentrega', 'descontoMotorista', 'fotoDoc', 'fotosAvaria', 'itens', 'cliente', 'rep', 'pedido', 'dtFat', 'cidade', 'bairro', 'origem', 'dataLanc', 'abaOrigem'];
+    'dataRetornoEstoque', 'canalReentrega', 'respostaRevisao', 'descontoMotorista', 'fotoDoc', 'fotosAvaria', 'itens', 'cliente', 'rep', 'pedido', 'dtFat', 'cidade', 'bairro', 'origem', 'dataLanc', 'abaOrigem'];
   const o = {};
   for (const k of allowed) if (rec[k] !== undefined && rec[k] !== null && rec[k] !== '') o[k] = rec[k];
   if (o.nf != null) o.nf = String(o.nf).replace(/\D/g, '').replace(/^0+/, '');
@@ -212,10 +217,10 @@ module.exports = async (req, res) => {
     switch (action) {
       case 'bootstrap': {
         const lite = q.lite === '1';
-        const [cfg, mot, meta, months, pendN, motMeta, itens, itensMeta, rotMeta] = await Promise.all([
-          getCfg(r), lite ? null : r.get('mot'), r.get('fatmeta'), r.smembers('months'), r.hlen('pend'), r.get('motmeta'), lite ? null : r.get('itens'), r.get('itensmeta'), r.get('rotmeta')
+        const [cfg, mot, meta, months, pendN, motMeta, itens, itensMeta, rotMeta, revN] = await Promise.all([
+          getCfg(r), lite ? null : r.get('mot'), r.get('fatmeta'), r.smembers('months'), r.hlen('pend'), r.get('motmeta'), lite ? null : r.get('itens'), r.get('itensmeta'), r.get('rotmeta'), r.hlen('rev')
         ]);
-        return send(200, { cfg, motoristas: lite ? undefined : P(mot) || [], motMeta: P(motMeta), itens: lite ? undefined : P(itens) || ITENS_PADRAO, itensMeta: P(itensMeta), rotMeta: P(rotMeta), fatMeta: P(meta), months: (months || []).sort(), pendentes: pendN || 0, user: { perfil: user.r, nome: user.n } });
+        return send(200, { cfg, motoristas: lite ? undefined : P(mot) || [], motMeta: P(motMeta), itens: lite ? undefined : P(itens) || ITENS_PADRAO, itensMeta: P(itensMeta), rotMeta: P(rotMeta), fatMeta: P(meta), months: (months || []).sort(), pendentes: pendN || 0, revisao: revN || 0, user: { perfil: user.r, nome: user.n } });
       }
       case 'cfg': {
         if (needAdm()) return;
@@ -274,6 +279,11 @@ module.exports = async (req, res) => {
         }));
         return send(200, { recs: out });
       }
+      case 'revisao': {
+        const h = (await r.hgetall('rev')) || {};
+        const recs = await getRefs(r, Object.entries(h).map(([id, m]) => m + '|' + id));
+        return send(200, { recs });
+      }
       case 'pendentes': {
         const h = (await r.hgetall('pend')) || {};
         const refs = Object.entries(h).map(([id, m]) => m + '|' + id);
@@ -303,12 +313,20 @@ module.exports = async (req, res) => {
         const isNew = !rec.id;
         let old = null;
         if (!isNew) {
-          if (needAdm()) return;
           old = P(await r.hget('reg:' + body.oldMonth, rec.id));
           if (!old) return send(404, { error: 'Registro não encontrado' });
-          rec = { ...old, ...rec };
+          if (!isAdm && old.status !== 'REVISAO') return send(403, { error: 'Só o ADM edita lançamentos que não estão em revisão' });
+          const novo = rec;
+          rec = { ...old, ...novo };
           rec.editadoPor = user.n; rec.editadoEm = nowISO();
-          if (rec.status !== old.status && rec.status !== 'PENDENTE') { rec.aprovadoPor = user.n; rec.aprovadoEm = nowISO(); }
+          if (body.reenviar) {
+            // correção completa: fotos/itens/desconto valem como vieram do formulário
+            ['fotoDoc', 'fotosAvaria', 'itens', 'descontoMotorista', 'obs', 'placa'].forEach((k) => { if (!(k in novo)) delete rec[k]; });
+            rec.status = 'PENDENTE';
+            if (rec.revisao) { rec.revisoes = [...(rec.revisoes || []).slice(-9), { ...rec.revisao, corrigidoPor: user.n, corrigidoEm: nowISO(), resposta: novo.respostaRevisao || '' }]; delete rec.revisao; }
+            rec.corrigidoPor = user.n; rec.corrigidoEm = nowISO();
+          } else if (!isAdm) rec.status = 'REVISAO';
+          if (isAdm && !body.reenviar && rec.status !== old.status && rec.status !== 'PENDENTE' && rec.status !== 'REVISAO') { rec.aprovadoPor = user.n; rec.aprovadoEm = nowISO(); }
           if (old.nf !== rec.nf || monthOf(old.data) !== monthOf(rec.data)) {
             await r.hdel('reg:' + monthOf(old.data), old.id);
             await indexRemove(r, old.nf, monthOf(old.data) + '|' + old.id);
@@ -331,13 +349,17 @@ module.exports = async (req, res) => {
       }
       case 'status': {
         if (needAdm()) return;
-        const { refs = [], status, motivoRecusa } = body; // refs "m|id"
-        if (!['APROVADO', 'RECUSADO', 'PENDENTE'].includes(status)) return send(400, { error: 'Status inválido' });
+        const { refs = [], status } = body; // refs "m|id"
+        const motivo = String(body.motivo || body.motivoRecusa || '').slice(0, 120);
+        const comentario = String(body.comentario || '').slice(0, 1000);
+        if (!['APROVADO', 'RECUSADO', 'PENDENTE', 'REVISAO'].includes(status)) return send(400, { error: 'Status inválido' });
+        if (status === 'REVISAO' && !motivo) return send(400, { error: 'Informe o motivo da devolução' });
         const recs = await getRefs(r, refs);
         recs.forEach((x) => {
           x.status = status;
-          if (status === 'APROVADO') { x.aprovadoPor = user.n; x.aprovadoEm = nowISO(); delete x.motivoRecusa; }
-          if (status === 'RECUSADO') { x.aprovadoPor = user.n; x.aprovadoEm = nowISO(); if (motivoRecusa) x.motivoRecusa = motivoRecusa; }
+          if (status === 'APROVADO') { x.aprovadoPor = user.n; x.aprovadoEm = nowISO(); delete x.motivoRecusa; delete x.comentarioRecusa; delete x.revisao; }
+          if (status === 'RECUSADO') { x.aprovadoPor = user.n; x.aprovadoEm = nowISO(); x.motivoRecusa = motivo || 'NÃO INFORMADO'; if (comentario) x.comentarioRecusa = comentario; else delete x.comentarioRecusa; delete x.revisao; }
+          if (status === 'REVISAO') { x.revisao = { motivo, comentario, por: user.n, em: nowISO() }; }
         });
         await saveRecords(r, recs);
         return send(200, { n: recs.length });
@@ -359,6 +381,7 @@ module.exports = async (req, res) => {
         if (!old) return send(404, { error: 'Não encontrado' });
         await r.hdel('reg:' + m, id);
         await r.hdel('pend', id);
+        await r.hdel('rev', id);
         await indexRemove(r, old.nf, m + '|' + id);
         return send(200, { ok: true });
       }
@@ -418,7 +441,7 @@ module.exports = async (req, res) => {
         if (needAdm()) return;
         if (body.confirm !== 'APAGAR') return send(400, { error: 'Confirmação ausente' });
         const months = (await r.smembers('months')) || [];
-        const keys = ['nfidx', 'pend', 'months', ...months.map((m) => 'reg:' + m)];
+        const keys = ['nfidx', 'pend', 'rev', 'months', ...months.map((m) => 'reg:' + m)];
         if (body.fat) keys.push('fat', 'fatstats', 'fatmeta');
         await r.del(...keys);
         return send(200, { ok: true });

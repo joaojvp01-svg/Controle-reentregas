@@ -11,6 +11,38 @@ const DESCONTOS = ['TOTAL', 'PARCIAL', 'SEM DESCONTO'];
 const DESC_LB = { TOTAL: 'Total', PARCIAL: 'Parcial', 'SEM DESCONTO': 'Sem desconto' };
 const CANAIS = ['VD', 'VET', 'PROMO'];
 const MOTIVO_RECUSA = 'CONFIRMAÇÃO DE ENDEREÇO';
+const MOTIVOS_RECUSA = {
+  REENTREGA: ['CONFIRMAÇÃO DE ENDEREÇO', 'REENTREGA IMPROCEDENTE', 'LANÇAMENTO DUPLICADO', 'OUTROS'],
+  NFD: ['NFD IMPROCEDENTE', 'INCOMPLETA', 'INCORRETA', 'OUTROS'],
+  OCORRENCIA: ['OCORRÊNCIA IMPROCEDENTE', 'INCOMPLETA', 'INCORRETA', 'OUTROS']
+};
+const MOTIVOS_REVISAO = {
+  REENTREGA: ['NF INCORRETA', 'MOTIVO INCORRETO', 'MOTORISTA / PLACA INCORRETOS', 'DATA / HORÁRIO INCORRETOS', 'VALOR / PESO INCORRETOS', 'OUTROS'],
+  NFD: ['NF OU Nº DA NFD INCORRETO', 'FOTO FALTANDO OU ILEGÍVEL', 'VALOR INCORRETO', 'MOTIVO INCORRETO', 'MOTORISTA / PLACA INCORRETOS', 'OUTROS'],
+  OCORRENCIA: ['ITEM OU QUANTIDADE INCORRETOS', 'FOTO FALTANDO OU ILEGÍVEL', 'DESCONTO DO MOTORISTA INCORRETO', 'NF INCORRETA', 'MOTIVO INCORRETO', 'OUTROS']
+};
+// janela para recusar ou devolver para revisão; resolve {motivo, comentario} ou null
+function decisaoModal(recs, modo) {
+  return new Promise((resolve) => {
+    const tipo = recs[0].tipo; const rev = modo === 'REVISAO';
+    const lista = (rev ? MOTIVOS_REVISAO : MOTIVOS_RECUSA)[tipo] || ['OUTROS'];
+    const nTxt = recs.length === 1 ? `${TIPOS[tipo]} da NF ${esc(recs[0].nf)}` : `${recs.length} ${TIPOS[tipo].toLowerCase()}(s)`;
+    openModal(`<h2>${rev ? '↩ Devolver para revisão' : '✕ Recusar'} · ${nTxt}</h2>
+      <div class="muted small" style="margin-bottom:10px">${rev ? 'O lançamento volta para a operação, na aba <b>Revisão</b>, com o motivo e o seu comentário em destaque. Depois de corrigido, volta para Aprovações.' : 'A recusa é definitiva e fica registrada com o motivo.'}</div>
+      <div class="fld-l">Motivo</div>
+      <div class="mot-opts">${lista.map((m, i) => `<label class="mot-o"><input type="radio" name="dMot" value="${esc(m)}" ${i === 0 && !rev ? 'checked' : ''}><span>${esc(m)}</span></label>`).join('')}</div>
+      <label style="margin-top:12px">${rev ? 'O que precisa ser corrigido (obrigatório)' : 'Comentário (obrigatório em "Outros")'}<textarea id="dCom" style="min-height:80px;font-family:inherit;font-size:14px" placeholder="${rev ? 'Ex.: a quantidade do item 3000-004-PP é 2, não 20; refaça a foto do item.' : 'Opcional'}"></textarea></label>
+      <div class="row" style="margin-top:14px"><span class="spacer"></span><button class="btn" id="dCancel">Cancelar</button><button class="btn ${rev ? 'warnb' : 'bad'}" id="dOk">${rev ? '↩ Devolver para revisão' : '✕ Confirmar recusa'}</button></div>`);
+    const fim = (v) => { closeModal(); resolve(v); };
+    $('#dCancel').onclick = () => fim(null);
+    $('#dOk').onclick = () => {
+      const m = ($('input[name=dMot]:checked') || {}).value; const c = $('#dCom').value.trim();
+      if (!m) return toast('Escolha o motivo', true);
+      if ((rev || m === 'OUTROS') && !c) return toast(rev ? 'Escreva o que precisa ser corrigido' : 'Explique o motivo no comentário', true);
+      fim({ motivo: m, comentario: c });
+    };
+  });
+}
 const CANAL_COR = { VD: '#2a78d6', VET: '#eb6834', PROMO: '#1baf7a', 'N/D': '#8a8984' };
 
 // ---------- formatos ----------
@@ -85,15 +117,17 @@ async function boot() {
   $('#login').classList.add('hidden'); $('#app').classList.remove('hidden');
   $('#whoName').textContent = `${j.user.nome} · ${j.user.perfil === 'adm' ? 'ADM' : 'Operação'}`;
   $$('#nav [data-adm]').forEach((b) => b.classList.toggle('hidden', !isAdm()));
-  setPend(j.pendentes);
+  setPend(j.pendentes); setRev(j.revisao);
   go('dashboard');
 }
 function setPend(n) { const b = $('#pendBadge'); b.textContent = n; b.classList.toggle('hidden', !n); }
+function setRev(n) { const b = $('#revBadge'); if (!b) return; b.textContent = n; b.classList.toggle('hidden', !n); }
 
 function go(v) {
   S.view = v;
   $$('#nav button').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
-  const fn = { registrar: vRegistrar, aprovacoes: vAprovacoes, registros: vRegistros, dashboard: vDashboard, consulta: vConsulta, admin: vAdmin }[v];
+  const fn = { registrar: vRegistrar, aprovacoes: vAprovacoes, revisao: vRevisao, registros: vRegistros, dashboard: vDashboard, consulta: vConsulta, admin: vAdmin }[v];
+  if (v !== 'registrar') S.corr = null;
   $('#main').innerHTML = ''; $('#main').classList.remove('full');
   fn();
 }
@@ -101,7 +135,7 @@ function go(v) {
 // ---------- dados ----------
 async function loadAll(force) {
   if (S.cache && !force) return S.cache;
-  const b = await api('bootstrap?lite=1'); S.months = b.months; setPend(b.pendentes);
+  const b = await api('bootstrap?lite=1'); S.months = b.months; setPend(b.pendentes); setRev(b.revisao);
   const out = []; const ms = S.months.slice();
   const groups = []; for (let i = 0; i < ms.length; i += 4) groups.push(ms.slice(i, i + 4));
   await Promise.all(groups.map(async (g) => { const j = await api('list?m=' + g.join(',')); out.push(...j.recs); }));
@@ -176,7 +210,7 @@ function vRegistrar() {
       <div class="row" style="align-items:center;margin-bottom:8px"><h3 style="margin:0">Lançados nesta sessão</h3><span class="spacer"></span><span class="muted small" id="sessCount"></span></div>
       <div id="sessList"></div>
     </div>`;
-  $$('#tipoSeg button').forEach((b) => b.onclick = () => { regTipo = b.dataset.t; resetFotos(); $$('#tipoSeg button').forEach((x) => x.classList.toggle('on', x === b)); renderTipoCampos(); });
+  $$('#tipoSeg button').forEach((b) => b.onclick = () => { if (S.corr) return toast('Em correção o tipo não muda. Cancele a correção para lançar outro tipo.', true); regTipo = b.dataset.t; resetFotos(); $$('#tipoSeg button').forEach((x) => x.classList.toggle('on', x === b)); renderTipoCampos(); });
   $('#fHora').onchange = () => { const t = turnoDe($('#fHora').value); if (t) $('#fTurno').value = t; };
   const setTransp = (t) => { if (!t) return; if (!$$('#fTransp option').some((o) => o.value === t)) $('#fTransp').insertAdjacentHTML('beforeend', `<option>${esc(t)}</option>`); $('#fTransp').value = t; };
   const mostra = (m, n) => { $('#motInfo').textContent = m ? `${m.veiculo || ''}${m.transp ? ' · ' + m.transp : ''}${n > 1 ? ` · ${n} veículos cadastrados para este motorista` : ''}` : ''; };
@@ -196,6 +230,35 @@ function vRegistrar() {
   $('#fNF').addEventListener('blur', () => lookupNF(false));
   $('#btnSalvar').onclick = salvarRegistro;
   renderTipoCampos(); renderSessao();
+  if (S.corr) aplicarCorrecao();
+}
+// ---- correção de lançamento devolvido para revisão (reaproveita o formulário do Registrar) ----
+function corrigir(r) {
+  S.corr = r; regTipo = r.tipo;
+  FOTOS.doc = r.fotoDoc || null; FOTOS.avarias = (r.fotosAvaria || []).map((a) => ({ url: a.url, desc: a.desc || '' }));
+  FOTOS.desconto = r.descontoMotorista || ''; FOTOS.itens = (r.itens || []).map((it) => ({ ...it, fotos: [...(it.fotos || [])], qtd: String(it.qtd ?? ''), txt: it.cod + ' — ' + it.desc }));
+  S._lastLookup = null; go('registrar');
+}
+function aplicarCorrecao() {
+  const r = S.corr, rv = r.revisao || {};
+  $$('#tipoSeg button').forEach((b) => b.classList.toggle('on', b.dataset.t === r.tipo));
+  $('#tipoSeg').insertAdjacentHTML('beforebegin', `<div class="corr-ban"><div class="rv-ic">↩</div><div style="flex:1;min-width:0">
+      <div class="corr-t">Corrigindo ${TIPOS[r.tipo]} da NF ${esc(r.nf)} · devolvido por ${esc(rv.por || 'ADM')}${rv.em ? ' em ' + new Date(rv.em).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : ''}</div>
+      <div class="corr-m">${esc(rv.motivo || '')}</div>${rv.comentario ? `<div class="corr-c">“${esc(rv.comentario)}”</div>` : ''}
+      <label style="margin-top:8px;color:inherit">Resposta para o ADM (opcional)<input id="fResp" placeholder="Ex.: quantidade corrigida para 2 e foto refeita"></label></div>
+      <button class="btn" id="corrCancel">Cancelar correção</button></div>`);
+  $('#corrCancel').onclick = () => { S.corr = null; resetFotos(); go('revisao'); };
+  const set = (id, v) => { if ($(id) && v != null) $(id).value = v; };
+  set('#fData', r.data); set('#fHora', r.hora || ''); if (r.turno) set('#fTurno', r.turno);
+  set('#fMot', r.motorista || ''); set('#fPlaca', r.placa || ''); set('#fConf', r.conferente || S.user.nome); set('#fObs', r.obs || '');
+  if (r.transportadora) { if (!$$('#fTransp option').some((o) => o.value === r.transportadora)) $('#fTransp').insertAdjacentHTML('beforeend', `<option>${esc(r.transportadora)}</option>`); $('#fTransp').value = r.transportadora; }
+  set('#fNF', r.nf);
+  if ($('#fMotivo') && r.motivo) { if (!$$('#fMotivo option').some((o) => o.value === r.motivo)) $('#fMotivo').insertAdjacentHTML('beforeend', `<option>${esc(r.motivo)}</option>`); $('#fMotivo').value = r.motivo; }
+  if (r.tipo === 'REENTREGA') { set('#fValor', r.valor != null ? String(r.valor).replace('.', ',') : ''); set('#fPeso', r.peso != null ? String(r.peso).replace('.', ',') : ''); }
+  if (r.tipo === 'NFD') { set('#fNFD', r.nfd || ''); set('#fEmissao', r.dataEmissao || ''); set('#fValor', r.valor != null ? String(r.valor).replace('.', ',') : ''); }
+  if (r.tipo === 'OCORRENCIA') set('#fEntrega', r.dataEntrega || '');
+  $('#btnSalvar').textContent = '✓ Salvar correção e reenviar para aprovação';
+  lookupNF(false);
 }
 
 function renderTipoCampos() {
@@ -246,6 +309,7 @@ async function lookupNF(focusNext) {
   } catch (e) { $('#nfInfo').className = 'nfinfo bad'; $('#nfInfo').textContent = e.message; }
 }
 function showNFInfo(j) {
+  if (S.corr) j = { ...j, hist: j.hist.filter((h) => h.id !== S.corr.id) }; // em correção, ignora o próprio lançamento
   const f = j.fat; const el = $('#nfInfo');
   const reent = j.hist.filter((h) => h.tipo === 'REENTREGA' && h.status !== 'RECUSADO');
   const same = j.hist.filter((h) => h.tipo === regTipo && h.data === $('#fData').value);
@@ -402,6 +466,15 @@ async function salvarRegistro() {
   if (t === 'NFD' && !rec.nfd) faltando.push('nº da NFD');
   if (faltando.length) return toast('Preencha: ' + faltando.join(', '), true);
   $('#btnSalvar').disabled = true;
+  if (S.corr) {
+    try {
+      rec.id = S.corr.id; rec.respostaRevisao = ($('#fResp') || {}).value || '';
+      await api('save', { rec, oldMonth: monthOf(S.corr.data), reenviar: true });
+      invalidate(); S.corr = null; resetFotos(); toast(`Correção da NF ${nf} enviada para aprovação`);
+      const b = $('#revBadge'); setRev(Math.max(0, (+b.textContent || 1) - 1)); go('revisao');
+    } catch (e) { toast(e.message, true); $('#btnSalvar').disabled = false; }
+    return;
+  }
   try {
     const j = await api('save', { rec });
     S.sessao.unshift(j.rec); invalidate();
@@ -422,7 +495,7 @@ function renderSessao() {
   </tbody></table></div>` : '<div class="muted">Nada lançado ainda.</div>';
 }
 const baseTxt = (b) => (b && b.total ? `A base tem ${fNum(b.total)} NFs${b.de ? `, faturadas de ${fD(b.de)} a ${fD(b.ate)}` : ''}.` : 'Nenhum consolidado foi carregado ainda (Admin → Consolidado).');
-const pill = (s) => `<span class="pill ${s}">${s === 'APROVADO' ? '✓ ' : s === 'RECUSADO' ? '✕ ' : '● '}${esc(s)}</span>`;
+const pill = (s) => `<span class="pill ${s}">${s === 'APROVADO' ? '✓ ' : s === 'RECUSADO' ? '✕ ' : s === 'REVISAO' ? '↩ ' : '● '}${esc(s === 'REVISAO' ? 'EM REVISÃO' : s)}</span>`;
 const canalTag = (c) => `<span class="dot c-${(c || 'ND').replace('/', '')}"></span>`;
 
 // ============ APROVAÇÕES ============
@@ -434,12 +507,13 @@ async function vAprovacoes() {
       <span class="spacer"></span><span class="muted small" id="apResumo"></span><button class="btn" id="apRef" style="margin-left:10px;min-height:32px">↻ Atualizar</button></div>
     <div class="reg-body" id="apOut"><div class="muted" style="padding:16px">Carregando…</div></div>
     <div class="reg-bar"><span id="apSelInfo" class="muted"></span><span class="spacer"></span>
-      <button class="btn bad" id="apRec" disabled>✕ Recusar selecionados</button><button class="btn good" id="apOk" disabled>✓ Aprovar selecionados</button></div>
+      <button class="btn bad" id="apRec" disabled>✕ Recusar</button><button class="btn warnb" id="apRev" disabled>↩ Devolver p/ revisão</button><button class="btn good" id="apOk" disabled>✓ Aprovar selecionados</button></div>
   </div>`;
   $$('#apTabs button').forEach((b) => b.onclick = () => { AP.tipo = b.dataset.t; AP.sel.clear(); AP.aberto.clear(); $$('#apTabs button').forEach((x) => x.classList.toggle('on', x === b)); renderAprov(); });
   $('#apRef').onclick = () => carregarAprov(true);
   $('#apOk').onclick = () => decidir([...AP.sel], 'APROVADO');
   $('#apRec').onclick = () => decidir([...AP.sel], 'RECUSADO');
+  $('#apRev').onclick = () => decidir([...AP.sel], 'REVISAO');
   await carregarAprov(false);
 }
 async function carregarAprov(force) {
@@ -471,16 +545,20 @@ function bindSegue(root, achar, onDone) {
     catch (err) { r.canalReentrega = prev; onDone(r); toast(err.message, true); }
   });
 }
-async function decidir(ids, status) {
+async function decidir(ids, status, extra) {
   const recs = AP.recs.filter((r) => ids.includes(r.id)); if (!recs.length) return;
+  if ((status === 'RECUSADO' || status === 'REVISAO') && !extra) {
+    if (new Set(recs.map((r) => r.tipo)).size > 1) return toast('Selecione só um tipo por vez', true);
+    extra = await decisaoModal(recs, status); if (!extra) return;
+  }
   const semCanal = status === 'APROVADO' ? recs.filter((r) => r.tipo === 'REENTREGA' && !segue(r)) : [];
   if (semCanal.length) return toast(`Defina por onde segue (VD ou VET) antes de aprovar: NF ${semCanal.map((r) => r.nf).join(', ')}`, true);
-  if (status === 'RECUSADO' && !confirm(`Recusar ${recs.length} lançamento(s) por ${MOTIVO_RECUSA}?`)) return;
   try {
-    await api('status', { refs: recs.map(refOf), status, motivoRecusa: status === 'RECUSADO' ? MOTIVO_RECUSA : undefined });
+    await api('status', { refs: recs.map(refOf), status, motivo: extra && extra.motivo, comentario: extra && extra.comentario });
     invalidate(); recs.forEach((r) => { AP.sel.delete(r.id); AP.aberto.delete(r.id); });
     AP.recs = AP.recs.filter((r) => !ids.includes(r.id)); setPend(AP.recs.length);
-    toast(`${recs.length} ${status === 'APROVADO' ? 'aprovado(s)' : 'recusado(s)'}`);
+    toast(`${recs.length} ${status === 'APROVADO' ? 'aprovado(s)' : status === 'REVISAO' ? 'devolvido(s) para revisão' : 'recusado(s)' + (extra ? ' · ' + extra.motivo : '')}`);
+    if (status === 'REVISAO') { const b = $('#revBadge'); setRev((+b.textContent || 0) + recs.length); }
     renderAprov();
     loadAll(true).catch(() => {});
   } catch (e) { toast(e.message, true); }
@@ -494,6 +572,7 @@ function alertasDe(r, cnt) {
   const outraPend = (AP.recs || []).filter((x) => x.id !== r.id && x.nf === r.nf && x.tipo === r.tipo && x.data !== r.data);
   if (outraPend.length) a.push(`<span class="al warn" title="${esc(outraPend.map((x) => fD(x.data)).join(', '))}">Outro lançamento pendente</span>`);
   if (!r.cruzado) a.push('<span class="al warn">Sem consolidado</span>');
+  if ((r.revisoes || []).length) { const u = r.revisoes[r.revisoes.length - 1]; a.push(`<span class="al info" title="${esc(u.motivo + (u.comentario ? ': ' + u.comentario : '') + (u.resposta ? ' | Resposta: ' + u.resposta : ''))}">↩ Corrigido após revisão</span>`); }
   if (r.tipo === 'REENTREGA' && !segue(r)) a.push('<span class="al crit">Definir VD/VET</span>');
   if (r.tipo === 'OCORRENCIA' && r.descontoMotorista === 'PARCIAL' && !(r.itens || []).length) a.push('<span class="al warn">Parcial sem itens</span>');
   if ((r.tipo === 'NFD' || r.tipo === 'OCORRENCIA') && !nFotos(r)) a.push('<span class="al warn">Sem foto</span>');
@@ -540,7 +619,7 @@ function renderAprov() {
   if (!lista.length) { out.innerHTML = `<div class="card ap-vazio">✓ Nenhuma ${TIPOS[AP.tipo].toLowerCase()} pendente de aprovação.</div>`; updApSel(); return; }
   const cnt = reentregaCounts(S.cache || []);
   const cols = AP_COLS[AP.tipo];
-  const head = `<tr><th class="chk" style="width:34px"><input type="checkbox" class="gAll"></th>${cols.map(([l, w, c]) => `<th class="${c || ''}" ${w ? `style="width:${w}px"` : ''}>${l}</th>`).join('')}<th style="width:100px"></th></tr>`;
+  const head = `<tr><th class="chk" style="width:34px"><input type="checkbox" class="gAll"></th>${cols.map(([l, w, c]) => `<th class="${c || ''}" ${w ? `style="width:${w}px"` : ''}>${l}</th>`).join('')}<th style="width:${AP.tipo === 'REENTREGA' ? 168 : 132}px"></th></tr>`;
   let html = '';
   for (const [g, nome] of GRUPOS) {
     const gr = lista.filter((r) => grupoDe(r) === g); if (!gr.length) continue;
@@ -548,16 +627,16 @@ function renderAprov() {
     const comAlerta = gr.filter((r) => alertasDe(r, cnt).includes('al crit')).length;
     html += `<section class="grp ${fech ? 'closed' : ''}" data-g="${g}"><header class="grp-h"><button class="grp-tg">${fech ? '▸' : '▾'}</button><span class="dot c-${g === 'OUTROS' ? 'ND' : g}"></span><b class="grp-n">${nome}</b>
       <span class="grp-s"><span>Pendentes <b>${gr.length}</b></span>${AP.tipo !== 'OCORRENCIA' ? `<span>Valor <b>${fMoney(val)}</b></span>` : ''}${comAlerta ? `<span class="al crit">${comAlerta} com alerta</span>` : ''}</span>
-      <span class="spacer"></span><button class="btn sm good gApOk">✓ Aprovar todos do ${g === 'OUTROS' ? 'grupo' : g}</button></header>
+      </header>
       <div class="grp-b"><table class="fixed ap-t2"><thead>${head}</thead><tbody>
       ${gr.map((r) => `<tr data-id="${r.id}" class="ap-row ${AP.sel.has(r.id) ? 'sel' : ''} ${AP.aberto.has(r.id) ? 'open' : ''}"><td class="chk"><input type="checkbox" class="rChk" ${AP.sel.has(r.id) ? 'checked' : ''}></td>${celulasAprov(r, cnt)}
-        <td class="ap-act"><button class="ap-b ok" title="Aprovar">✓</button><button class="ap-b bad" title="Recusar (${MOTIVO_RECUSA})">✕</button></td></tr>
+        <td class="ap-act">${r.tipo === 'REENTREGA' ? '<button class="ap-b end" title="Recusar por Confirmação de endereço (1 clique)">📍</button>' : ''}<button class="ap-b ok" title="Aprovar">✓</button><button class="ap-b rev" title="Devolver para revisão da operação">↩</button><button class="ap-b bad" title="Recusar (escolher motivo)">✕</button></td></tr>
         ${AP.aberto.has(r.id) ? `<tr class="ap-detrow"><td colspan="${cols.length + 2}">${detalheAprov(r, cnt)}</td></tr>` : ''}`).join('')}
       </tbody></table></div></section>`;
   }
   out.innerHTML = html + '<div class="muted small" style="padding:0 2px">Clique na linha para ver detalhes, fotos e histórico da NF · duplo clique para editar.</div>';
   $$('#apOut .grp-tg').forEach((b) => b.onclick = () => { const g = b.closest('.grp').dataset.g; AP.fechado[g] = !AP.fechado[g]; renderAprov(); });
-  $$('#apOut .gApOk').forEach((b) => b.onclick = () => { const g = b.closest('.grp').dataset.g; const ids = lista.filter((r) => grupoDe(r) === g).map((r) => r.id); if (confirm(`Aprovar ${ids.length} lançamento(s)?`)) decidir(ids, 'APROVADO'); });
+  void 0 && $$('#apOut .gApOk').forEach((b) => b.onclick = () => { const g = b.closest('.grp').dataset.g; const ids = lista.filter((r) => grupoDe(r) === g).map((r) => r.id); if (confirm(`Aprovar ${ids.length} lançamento(s)?`)) decidir(ids, 'APROVADO'); });
   $$('#apOut tr.ap-row').forEach((tr) => {
     const id = tr.dataset.id;
     tr.onclick = (e) => {
@@ -569,6 +648,8 @@ function renderAprov() {
     $('.ap-b.ok', tr).onclick = () => decidir([id], 'APROVADO');
     bindSegue(tr, (x) => AP.recs.find((y) => y.id === x), () => renderAprov());
     $('.ap-b.bad', tr).onclick = () => decidir([id], 'RECUSADO');
+    $('.ap-b.rev', tr).onclick = () => decidir([id], 'REVISAO');
+    if ($('.ap-b.end', tr)) $('.ap-b.end', tr).onclick = () => decidir([id], 'RECUSADO', { motivo: MOTIVO_RECUSA, comentario: '' });
   });
   $$('#apOut .gAll').forEach((c) => c.onchange = () => { c.closest('.grp').querySelectorAll('tr.ap-row').forEach((tr) => { const id = tr.dataset.id; c.checked ? AP.sel.add(id) : AP.sel.delete(id); tr.classList.toggle('sel', c.checked); $('.rChk', tr).checked = c.checked; }); updApSel(); });
   updApSel();
@@ -576,7 +657,37 @@ function renderAprov() {
 function updApSel() {
   const n = AP.sel.size; const recs = AP.recs.filter((r) => AP.sel.has(r.id));
   if ($('#apSelInfo')) $('#apSelInfo').innerHTML = n ? `<b>${n}</b> selecionado(s) · ${fMoney(recs.reduce((s, r) => s + (Number(r.valor) || 0), 0))}` : 'Use ✓ / ✕ na linha para decidir uma por vez, ou marque várias e use os botões ao lado.';
-  if ($('#apOk')) { $('#apOk').disabled = $('#apRec').disabled = !n; }
+  if ($('#apOk')) { $('#apOk').disabled = $('#apRec').disabled = $('#apRev').disabled = !n; }
+}
+
+// ============ REVISÃO ============
+async function vRevisao() {
+  $('#main').innerHTML = `<div class="row" style="align-items:center;margin-bottom:6px"><h2 style="margin:0">↩ Revisão</h2><span class="spacer"></span><button class="btn" id="rvRef">↻ Atualizar</button></div>
+    <div class="muted" style="margin-bottom:14px">Lançamentos que o ADM devolveu para a operação conferir. Leia o motivo, clique em <b>Corrigir</b>, ajuste o que foi pedido e reenvie: o lançamento volta para Aprovações.</div>
+    <div id="rvOut" class="muted">Carregando…</div>`;
+  $('#rvRef').onclick = vRevisao;
+  let recs;
+  try { recs = (await api('revisao')).recs; } catch (e) { $('#rvOut').textContent = e.message; return; }
+  if (!$('#rvOut')) return;
+  setRev(recs.length);
+  recs.sort((a, b) => ((a.revisao || {}).em || '').localeCompare((b.revisao || {}).em || ''));
+  if (!recs.length) { $('#rvOut').innerHTML = '<div class="card ap-vazio">✓ Nada para revisar. Tudo certo!</div>'; return; }
+  $('#rvOut').innerHTML = `<div class="rv-list">${recs.map((r) => { const rv = r.revisao || {}; const dias = rv.em ? daysBetween(localDay(rv.em), todayISO()) : 0; const n = (r.revisoes || []).length;
+    return `<div class="rv-card" data-id="${r.id}">
+      <div class="rv-alert"><div class="rv-ic">↩</div><div style="flex:1;min-width:0">
+        <div class="rv-mot">${esc(rv.motivo || 'Revisar lançamento')}</div>
+        ${rv.comentario ? `<div class="rv-com">“${esc(rv.comentario)}”</div>` : ''}
+        <div class="rv-meta">Devolvido por <b>${esc(rv.por || 'ADM')}</b>${rv.em ? ` em ${new Date(rv.em).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' })}` : ''}${dias ? ` · <b>há ${dias} dia(s)</b>` : ' · hoje'}${n ? ` · ${n}ª devolução desta nota` : ''}</div></div>
+        <button class="btn primary rvFix">✎ Corrigir</button></div>
+      <div class="rv-body">
+        <div><span>Tipo</span><b>${TIPOS[r.tipo]}</b></div><div><span>NF</span><b>${esc(r.nf)}</b>${r.nfd ? ` · NFD ${esc(r.nfd)}` : ''}</div><div><span>Lançado</span>${fD(r.data)} ${esc(r.hora || '')}</div>
+        <div class="w2"><span>Cliente</span>${esc(r.cliente || '—')}</div><div><span>Motivo lançado</span>${esc(r.motivo || '—')}</div>
+        <div class="w2"><span>Motorista</span>${esc(r.motorista || '—')}${r.placa ? ' · ' + esc(r.placa) : ''}</div><div><span>Lançado por</span>${esc(r.criadoPor || '—')}</div>
+        ${r.tipo === 'OCORRENCIA' ? `<div><span>Desconto</span>${r.descontoMotorista ? DESC_LB[r.descontoMotorista] : '—'}</div><div class="w2"><span>Itens</span>${(r.itens || []).map((x) => `${esc(x.cod)} × ${fNum(x.qtd)}`).join(' · ') || '—'}</div>` : ''}
+        ${r.tipo !== 'OCORRENCIA' && r.valor != null ? `<div><span>Valor</span>${fMoney(r.valor)}</div>` : ''}
+        ${nFotos(r) ? `<div><span>Fotos</span>📷 ${nFotos(r)}</div>` : ''}
+      </div></div>`; }).join('')}</div>`;
+  $$('#rvOut .rvFix').forEach((b) => b.onclick = () => corrigir(recs.find((x) => x.id === b.closest('.rv-card').dataset.id)));
 }
 
 // ============ EDIÇÃO ============
@@ -594,7 +705,7 @@ function editModal(r, after) {
   const inp = ([k, lb, ty]) => {
     const v = r[k] ?? '';
     if (ty === 'canal') return `<label>${lb}<select data-k="${k}">${opts([...CANAIS, 'N/D'], v, false)}</select></label>`;
-    if (ty === 'status') return `<label>${lb}<select data-k="${k}">${opts(['PENDENTE', 'APROVADO', 'RECUSADO'], v, false)}</select></label>`;
+    if (ty === 'status') return `<label>${lb}<select data-k="${k}" ${v === 'REVISAO' ? 'title="Para devolver/receber da revisão use os botões das telas"' : ''}>${opts(v === 'REVISAO' ? ['REVISAO', 'PENDENTE', 'APROVADO', 'RECUSADO'] : ['PENDENTE', 'APROVADO', 'RECUSADO'], v, false)}</select></label>`;
     if (ty === 'motivo') { const l = motivosDo(r.tipo); return `<label>${lb}<select data-k="${k}">${opts(l.includes(v) || !v ? l : [v, ...l], v)}</select></label>`; }
     if (ty === 'segue') return `<label>${lb}<select data-k="${k}"><option value="">— definir —</option>${['VD', 'VET'].map((c) => `<option ${segue(r) === c ? 'selected' : ''}>${c}</option>`).join('')}</select></label>`;
     if (ty === 'desconto') return `<label>${lb}<select data-k="${k}">${'<option value=""></option>' + DESCONTOS.map((d) => `<option value="${d}" ${d === v ? 'selected' : ''}>${DESC_LB[d]}</option>`).join('')}</select></label>`;
@@ -647,6 +758,9 @@ function detalhesHTML(r) {
     ['Lançado por', r.criadoPor && (r.criadoPor + (r.criadoEm ? ' · ' + new Date(r.criadoEm).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : ''))],
     [r.status === 'RECUSADO' ? 'Recusado por' : 'Aprovado por', r.aprovadoPor && (r.aprovadoPor + (r.aprovadoEm ? ' · ' + new Date(r.aprovadoEm).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }) : ''))],
     ['Motivo da recusa', r.status === 'RECUSADO' && (r.motivoRecusa || MOTIVO_RECUSA)],
+    ['Comentário da recusa', r.status === 'RECUSADO' && r.comentarioRecusa],
+    ['Em revisão por', r.status === 'REVISAO' && r.revisao && `${r.revisao.motivo}${r.revisao.comentario ? ' — ' + r.revisao.comentario : ''}`],
+    ['Revisões anteriores', (r.revisoes || []).length || null],
     ['Segue por', r.tipo === 'REENTREGA' && (segue(r) ? segue(r) + (segue(r) !== r.canal ? ` (saiu como ${r.canal})` : '') : 'não definido')],
     ['Canal definido por', r.seguirPor],
     ['Desconto motorista', r.descontoMotorista && DESC_LB[r.descontoMotorista]],
@@ -679,7 +793,7 @@ async function vRegistros() {
   <div class="reg-filters">
     <div class="per-chips" id="rPer">${PERS.map(([k, l]) => `<button data-p="${k}" class="${RF.per === k ? 'on' : ''}">${l} <b data-pc="${k}">·</b></button>`).join('')}
       <span class="per-custom ${RF.per === 'custom' ? 'on' : ''}" id="rPerC">📅 <input type="date" id="rDe" value="${RF.de}" title="De"> até <input type="date" id="rAte" value="${RF.ate}" title="Até"></span></div>
-    <label>Status<select id="rStatus"><option value="">Todos</option>${opts(['PENDENTE', 'APROVADO', 'RECUSADO'], RF.status, false)}</select></label>
+    <label>Status<select id="rStatus"><option value="">Todos</option>${['PENDENTE', 'APROVADO', 'REVISAO', 'RECUSADO'].map((x) => `<option value="${x}" ${RF.status === x ? 'selected' : ''}>${x === 'REVISAO' ? 'EM REVISÃO' : x}</option>`).join('')}</select></label>
     <label>Transportadora<select id="rTransp"><option value="">Todas</option>${opts(S.cfg.transportadoras, RF.transp, false)}</select></label>
     <label class="grow">Buscar (NF, cliente, motorista, representante)<input id="rQ" value="${esc(RF.q)}" placeholder="Digite para filtrar"></label>
     <button class="btn" id="rRef" title="Recarregar dados">↻ Atualizar</button>
@@ -689,7 +803,7 @@ async function vRegistros() {
   <div id="tip" class="tip hidden"></div>
   <div class="reg-bar">
     <span id="rSelInfo" class="muted">Nenhum registro selecionado</span><span class="spacer"></span>
-    ${isAdm() ? '<button class="btn good" id="rAprov" disabled>✓ Aprovar</button><button class="btn bad" id="rRecus" disabled>✕ Recusar</button><button class="btn" id="rEditar" disabled>✎ Editar</button>' : ''}
+    ${isAdm() ? '<button class="btn good" id="rAprov" disabled>✓ Aprovar</button><button class="btn bad" id="rRecus" disabled>✕ Recusar</button><button class="btn warnb" id="rRev" disabled>↩ Revisão</button><button class="btn" id="rEditar" disabled>✎ Editar</button>' : ''}
     <button class="btn" id="rExp">⤓ Exportar Excel</button>
   </div></div>`;
   $$('#rTabs button').forEach((b) => b.onclick = () => { RF.tipo = b.dataset.t; RF.sel.clear(); RF.lim = {}; if (!RCOLS[RF.tipo].some((c) => c[0] === RF.sort)) RF.sort = 'data'; $$('#rTabs button').forEach((x) => x.classList.toggle('on', x === b)); renderRegistros(); });
@@ -703,10 +817,14 @@ async function vRegistros() {
   if (isAdm()) {
     const acao = async (status) => {
       const recs = S.cache.filter((r) => RF.sel.has(r.id)); if (!recs.length) return;
-      let motivoRecusa; if (status === 'RECUSADO') { motivoRecusa = MOTIVO_RECUSA; if (!confirm(`Recusar ${recs.length} registro(s) por ${MOTIVO_RECUSA}?`)) return; }
-      try { await api('status', { refs: recs.map((r) => monthOf(r.data) + '|' + r.id), status, motivoRecusa }); toast(`${recs.length} registro(s) ${status === 'APROVADO' ? 'aprovado(s)' : 'recusado(s)'}`); RF.sel.clear(); await loadAll(true); renderRegistros(); } catch (e) { toast(e.message, true); }
+      if (status === 'APROVADO') { const sc = recs.filter((r) => r.tipo === 'REENTREGA' && !segue(r)); if (sc.length) return toast(`Defina por onde segue (VD ou VET): NF ${sc.map((r) => r.nf).join(', ')}`, true); }
+      let extra = {}; if (status !== 'APROVADO') { extra = await decisaoModal(recs, status); if (!extra) return; }
+      try {
+        await api('status', { refs: recs.map((r) => monthOf(r.data) + '|' + r.id), status, motivo: extra.motivo, comentario: extra.comentario });
+        toast(`${recs.length} registro(s) ${status === 'APROVADO' ? 'aprovado(s)' : status === 'REVISAO' ? 'devolvido(s) para revisão' : 'recusado(s)'}`); RF.sel.clear(); await loadAll(true); renderRegistros();
+      } catch (e) { toast(e.message, true); }
     };
-    $('#rAprov').onclick = () => acao('APROVADO'); $('#rRecus').onclick = () => acao('RECUSADO');
+    $('#rAprov').onclick = () => acao('APROVADO'); $('#rRecus').onclick = () => acao('RECUSADO'); $('#rRev').onclick = () => acao('REVISAO');
     $('#rEditar').onclick = () => { const r = S.cache.find((x) => RF.sel.has(x.id)); if (r) editModal(r, () => loadAll().then(renderRegistros)); };
   }
   try { await loadAll(); renderRegistros(); } catch (e) { $('#rOut').textContent = e.message; }
@@ -754,7 +872,7 @@ function renderRegistros() {
   for (const [g, nome] of GRUPOS) {
     const gr = rows.filter((r) => grupoDe(r) === g);
     if (g === 'OUTROS' && !gr.length) continue;
-    const st = { APROVADO: 0, PENDENTE: 0, RECUSADO: 0 }; gr.forEach((r) => st[r.status]++);
+    const st = { APROVADO: 0, PENDENTE: 0, RECUSADO: 0, REVISAO: 0 }; gr.forEach((r) => { st[r.status] = (st[r.status] || 0) + 1; });
     const val = gr.reduce((s, r) => s + (Number(RF.tipo === 'CANCELADA' ? r.valorNF : r.valor) || 0), 0);
     const pes = gr.reduce((s, r) => s + (Number(r.peso) || 0), 0);
     const nfs = new Set(gr.map((r) => r.nf)).size;
@@ -768,7 +886,7 @@ function renderRegistros() {
         ${RF.tipo === 'REENTREGA' ? `<span>Reincidentes <b>${fNum(reinc)}</b></span>` : ''}
         ${RF.tipo !== 'OCORRENCIA' ? `<span>Valor <b>${fMoney(val)}</b></span>` : ''}${RF.tipo === 'REENTREGA' ? `<span>Peso <b>${fNum(pes, 0)} kg</b></span>` : ''}</span>
         <span class="spacer"></span>
-        <span class="grp-st"><span class="pill APROVADO" title="Aprovados">✓ ${fNum(st.APROVADO)} aprovados</span><span class="pill PENDENTE" title="Pendentes">● ${fNum(st.PENDENTE)} pendentes</span><span class="pill RECUSADO" title="Recusados">✕ ${fNum(st.RECUSADO)} recusados</span></span>
+        <span class="grp-st"><span class="pill APROVADO" title="Aprovados">✓ ${fNum(st.APROVADO)} aprovados</span><span class="pill PENDENTE" title="Pendentes">● ${fNum(st.PENDENTE)} pendentes</span>${st.REVISAO ? `<span class="pill REVISAO">↩ ${fNum(st.REVISAO)} em revisão</span>` : ''}<span class="pill RECUSADO" title="Recusados">✕ ${fNum(st.RECUSADO)} recusados</span></span>
       </header>
       <div class="grp-b"><table class="fixed">${colg}<thead>${head}</thead><tbody>
       ${gr.length ? gr.slice(0, lim).map((r) => `<tr data-id="${r.id}" class="${RF.sel.has(r.id) ? 'sel' : ''} st-${r.status}"><td class="chk"><input type="checkbox" class="rChk" ${RF.sel.has(r.id) ? 'checked' : ''}></td><td>${pill(r.status)}</td>${cols.map((c) => (c[4] ? cellReg(r, c).replace('<td', `<td data-p="${c[4]}"`) : cellReg(r, c))).join('')}</tr>`).join('')
@@ -828,7 +946,7 @@ function updSel() {
   const n = RF.sel.size; const recs = S.cache.filter((r) => RF.sel.has(r.id));
   $('#rSelInfo').innerHTML = n ? `<b>${n}</b> selecionado(s) · ${fMoney(recs.reduce((s, r) => s + (Number(r.valor) || 0), 0))} <button class="link" id="rClr">limpar</button>` : 'Nenhum registro selecionado · marque as linhas para aprovar, recusar ou exportar só elas';
   $('#rClr') && ($('#rClr').onclick = () => { RF.sel.clear(); renderRegistros(); });
-  if (isAdm()) { $('#rAprov').disabled = $('#rRecus').disabled = !n; $('#rEditar').disabled = n !== 1; }
+  if (isAdm()) { $('#rAprov').disabled = $('#rRecus').disabled = $('#rRev').disabled = !n; $('#rEditar').disabled = n !== 1; }
 }
 function exportXlsx(rows, nome) {
   const data = rows.map((r) => ({
