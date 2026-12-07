@@ -142,13 +142,14 @@ async function getRefs(r, refs) {
 function clean(rec) {
   const allowed = ['id', 'tipo', 'canal', 'canalAuto', 'nf', 'data', 'hora', 'motivo', 'valor', 'peso', 'motorista', 'placa',
     'transportadora', 'conferente', 'turno', 'status', 'obs', 'nfd', 'dataEmissao', 'dataEntrega', 'orEntrada',
-    'dataRetornoEstoque', 'canalReentrega', 'respostaRevisao', 'descontoMotorista', 'fotoDoc', 'fotosAvaria', 'itens', 'cliente', 'rep', 'pedido', 'dtFat', 'cidade', 'bairro', 'origem', 'dataLanc', 'abaOrigem'];
+    'dataRetornoEstoque', 'canalReentrega', 'transpReentrega', 'respostaRevisao', 'descontoMotorista', 'fotoDoc', 'fotosAvaria', 'itens', 'cliente', 'rep', 'pedido', 'dtFat', 'cidade', 'bairro', 'origem', 'dataLanc', 'abaOrigem'];
   const o = {};
   for (const k of allowed) if (rec[k] !== undefined && rec[k] !== null && rec[k] !== '') o[k] = rec[k];
   if (o.nf != null) o.nf = String(o.nf).replace(/\D/g, '').replace(/^0+/, '');
   ['valor', 'peso'].forEach((k) => { if (o[k] != null) { const n = Number(o[k]); o[k] = isFinite(n) ? n : undefined; } });
   if (o.descontoMotorista && !['TOTAL', 'PARCIAL', 'SEM DESCONTO'].includes(o.descontoMotorista)) delete o.descontoMotorista;
   if (o.canalReentrega && !['VD', 'VET'].includes(o.canalReentrega)) delete o.canalReentrega;
+  if (o.transpReentrega != null) o.transpReentrega = String(o.transpReentrega).trim().toUpperCase().slice(0, 60);
   if (o.fotoDoc && typeof o.fotoDoc !== 'string') delete o.fotoDoc;
   if (o.itens) {
     o.itens = (Array.isArray(o.itens) ? o.itens : []).filter((x) => x && x.cod).slice(0, 60).map((x) => ({
@@ -362,6 +363,16 @@ module.exports = async (req, res) => {
           if (status === 'REVISAO') { x.revisao = { motivo, comentario, por: user.n, em: nowISO() }; }
         });
         await saveRecords(r, recs);
+        return send(200, { n: recs.length });
+      }
+      case 'transp-reent': {
+        // transportadora que vai levar a reentrega (a mesma que gerou, por padrão)
+        if (needAdm()) return;
+        const itens = body.itens || []; // [{ref, transp}]
+        const porRef = {}; itens.forEach((x) => { if (x && x.ref && x.transp) porRef[x.ref] = String(x.transp).trim().toUpperCase().slice(0, 60); });
+        const recs = (await getRefs(r, Object.keys(porRef))).filter((x) => x.tipo === 'REENTREGA');
+        recs.forEach((x) => { x.transpReentrega = porRef[monthOf(x.data) + '|' + x.id]; x.transpReentPor = user.n; });
+        if (recs.length) await saveRecords(r, recs);
         return send(200, { n: recs.length });
       }
       case 'seguir': {

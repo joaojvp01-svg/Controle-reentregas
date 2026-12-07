@@ -334,3 +334,10 @@ main.full{max-width:none;padding:0;height:100vh;overflow:hidden}
 .corr-t{font-weight:700;color:#8a4508} .corr-m{font-size:16px;font-weight:800;color:#8a4508;margin-top:2px}
 .corr-c{font-size:14px;margin-top:4px;background:#fff;border-left:3px solid #e07a1f;padding:6px 10px;border-radius:4px}
 @media (max-width:900px){.rv-body{grid-template-columns:repeat(2,minmax(0,1fr));padding-left:16px}.mot-opts{grid-template-columns:1fr}}
+
+/* transportadora da reentrega */
+.tr-sel{min-height:30px!important;padding:3px 6px!important;font-size:12px!important;font-weight:700;width:100%;max-width:150px;border-radius:7px}
+.tr-sel.auto{border-style:dashed}
+.tr-sel.falta{border-color:var(--crit);box-shadow:0 0 0 1px var(--crit)}
+.als-in{margin-top:2px;line-height:1.7;white-space:normal}
+.als-in .al{font-size:10px}
