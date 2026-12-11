@@ -656,7 +656,7 @@ function renderAprov() {
     const gr = lista.filter((r) => grupoDe(r) === g); if (!gr.length) continue;
     const val = gr.reduce((s, r) => s + (Number(r.valor) || 0), 0); const fech = AP.fechado[g];
     const comAlerta = gr.filter((r) => alertasDe(r, cnt).includes('al crit')).length;
-    html += `<section class="grp ${fech ? 'closed' : ''}" data-g="${g}"><header class="grp-h"><button class="grp-tg">${fech ? '▸' : '▾'}</button><span class="dot c-${g === 'OUTROS' ? 'ND' : g}"></span><b class="grp-n">${nome}</b>
+    html += `<section class="grp ${fech ? 'closed' : ''}" data-g="${g}"><header class="grp-h"><button class="grp-tg">${fech ? '▸' : '▾'}</button><span class="dot c-${g}"></span><b class="grp-n">${nome}</b>
       <span class="grp-s"><span>Pendentes <b>${gr.length}</b></span>${AP.tipo !== 'OCORRENCIA' ? `<span>Valor <b>${fMoney(val)}</b></span>` : ''}${comAlerta ? `<span class="al crit">${comAlerta} com alerta</span>` : ''}</span>
       </header>
       <div class="grp-b"><table class="fixed ap-t2"><thead>${head}</thead><tbody>
@@ -806,8 +806,8 @@ function detalhesHTML(r) {
   ].filter(([, v]) => v);
   return `<div class="tip-h">NF ${esc(r.nf)} · ${esc(r.cliente || '')}</div><div class="tip-g">${it.map(([k, v]) => `<span>${k}</span><b>${esc(v)}</b>`).join('')}</div>`;
 }
-const GRUPOS = [['VD', 'Venda Direta (VD)'], ['VET', 'Vet Criador (VET)'], ['OUTROS', 'Promocional / sem canal']];
-const grupoDe = (r) => (r.canal === 'VD' || r.canal === 'VET' ? r.canal : 'OUTROS');
+const GRUPOS = [['VD', 'Venda Direta (VD)'], ['VET', 'Vet Criador (VET)'], ['PROMO', 'Promocional · escolha VD ou VET'], ['ND', 'Sem canal']];
+const grupoDe = (r) => (r.canal === 'VD' || r.canal === 'VET' || r.canal === 'PROMO' ? r.canal : 'ND');
 
 const PERS = [['hoje', 'Hoje'], ['ontem', 'Ontem'], ['semana', 'Esta semana'], ['mes', 'Este mês']];
 function perRange(p) {
@@ -907,7 +907,7 @@ function renderRegistros() {
   let html = '';
   for (const [g, nome] of GRUPOS) {
     const gr = rows.filter((r) => grupoDe(r) === g);
-    if (g === 'OUTROS' && !gr.length) continue;
+    if ((g === 'PROMO' || g === 'ND') && !gr.length) continue;
     const st = { APROVADO: 0, PENDENTE: 0, RECUSADO: 0, REVISAO: 0 }; gr.forEach((r) => { st[r.status] = (st[r.status] || 0) + 1; });
     const val = gr.reduce((s, r) => s + (Number(RF.tipo === 'CANCELADA' ? r.valorNF : r.valor) || 0), 0);
     const pes = gr.reduce((s, r) => s + (Number(r.peso) || 0), 0);
@@ -917,7 +917,7 @@ function renderRegistros() {
     html += `<section class="grp ${fech ? 'closed' : ''}" data-g="${g}">
       <header class="grp-h">
         <button class="grp-tg" title="Recolher / expandir">${fech ? '▸' : '▾'}</button>
-        <span class="dot c-${g === 'OUTROS' ? 'ND' : g}"></span><b class="grp-n">${nome}</b>
+        <span class="dot c-${g}"></span><b class="grp-n">${nome}</b>
         <span class="grp-s"><span>Registros <b>${fNum(gr.length)}</b></span><span>NFs <b>${fNum(nfs)}</b></span>
         ${RF.tipo === 'REENTREGA' ? `<span>Reincidentes <b>${fNum(reinc)}</b></span>` : ''}
         ${RF.tipo !== 'OCORRENCIA' ? `<span>Valor <b>${fMoney(val)}</b></span>` : ''}${RF.tipo === 'REENTREGA' ? `<span>Peso <b>${fNum(pes, 0)} kg</b></span>` : ''}</span>

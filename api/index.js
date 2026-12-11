@@ -437,16 +437,30 @@ module.exports = async (req, res) => {
         return send(200, { n: recs.length, cruzados: recs.filter((x) => x.cruzado).length });
       }
       case 'recross': {
-        // refaz o cruzamento com o consolidado para os registros do mês que ainda não cruzaram
+        // refaz o cruzamento com o consolidado para TODOS os registros do mês:
+        // atualiza quem ainda não cruzou e quem mudou de canal/cliente/transportadora no consolidado novo
         if (needAdm()) return;
         const m = q.m || body.m;
         const h = (await r.hgetall('reg:' + m)) || {};
-        const recs = Object.values(h).map(P).filter((x) => x && !x.cruzado);
+        const recs = Object.values(h).map(P).filter((x) => x && x.nf);
         const fats = await hm(r, 'fat', recs.map((x) => x.nf));
-        const upd = [];
-        recs.forEach((x, i) => { const f = P(fats[i]); if (f) { applyFat(x, f); upd.push(x); } });
+        const upd = []; let novos = 0, mudouCanal = 0;
+        recs.forEach((x, i) => {
+          const f = P(fats[i]); if (!f) return;
+          const antes = JSON.stringify([x.cruzado, x.canal, x.canalFat, x.transpFat, x.cliente, x.dtFat, x.valorNF, x.pesoNF, x.rep, x.cidade]);
+          const eraCruzado = !!x.cruzado, canalAntes = x.canal;
+          applyFat(x, f);
+          // "segue por" automático acompanha o canal novo; escolha manual do ADM é mantida
+          if (x.tipo === 'REENTREGA' && !x.seguirPor) {
+            if (x.canal === 'VD' || x.canal === 'VET') x.canalReentrega = x.canal; else delete x.canalReentrega;
+          }
+          if (JSON.stringify([x.cruzado, x.canal, x.canalFat, x.transpFat, x.cliente, x.dtFat, x.valorNF, x.pesoNF, x.rep, x.cidade]) !== antes) {
+            upd.push(x); if (!eraCruzado) novos++; if (canalAntes !== x.canal) mudouCanal++;
+          }
+        });
         if (upd.length) await saveRecords(r, upd);
-        return send(200, { verificados: recs.length, cruzados: upd.length });
+        const semFat = recs.filter((x, i) => !fats[i]).length;
+        return send(200, { verificados: recs.length, atualizados: upd.length, cruzados: novos, mudouCanal, semFat });
       }
       case 'wipe': {
         if (needAdm()) return;

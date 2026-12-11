@@ -158,7 +158,8 @@ function parseConsolidado(wb) {
       cnt++;
       if (dt && !seen.has(nf)) { seen.add(nf); const m = monthOf(dt); const k = canal + '|' + transp; const o = ((stats[m] = stats[m] || {})[k] = stats[m][k] || { n: 0, v: 0, p: 0 }); o.n++; o.v += valor || 0; o.p += peso || 0; }
     }
-    porAba.push({ aba: name, canal: canalAba || 'pela coluna', transp: transpAba || 'pela coluna', n: cnt });
+    const nd = rows.slice(rows.length - cnt).filter((x) => x[1] === 'N/D').length;
+    porAba.push({ aba: name, canal: canalAba || (nd ? 'NÃO IDENTIFICADO' : 'pela coluna'), transp: transpAba || 'pela coluna', n: cnt, nd });
   }
   Object.values(stats).forEach((m) => Object.values(m).forEach((o) => { o.v = +o.v.toFixed(2); o.p = +o.p.toFixed(1); }));
   const datas = rows.map((r) => r[6]).filter(Boolean).sort();
@@ -252,6 +253,7 @@ function vAdmin() {
     <div class="card stack"><h3>1. Consolidado de faturamento</h3>
       <div class="${fm ? 'alert info' : 'alert warn'}">${fm ? `Base atual: <b>${fNum(fm.total)}</b> NFs${fm.de ? ` · faturamento de ${fD(fm.de)} a ${fD(fm.ate)}` : ''} · último arquivo <b>${esc(fm.ultimoArquivo || '')}</b> em ${new Date(fm.atualizadoEm).toLocaleString('pt-BR')}` : 'Nenhum consolidado carregado ainda: a busca de NF não vai trazer dados até você enviar o arquivo.'}</div>
       <div class="muted small">Envie o arquivo FATURAMENTO_CONSOLIDADO (todas as abas V.D / VET.CRIADOR / PROMOCIONAL). Ao escolher o arquivo o envio é automático. Pode reenviar sempre que atualizar: as NFs são sobrescritas e os registros que não cruzaram são reprocessados.</div>
+      ${S.fatAviso || ''}${S.ultimoRecross ? `<div class="alert info small">${esc(S.ultimoRecross)}</div>` : ''}
       <input type="file" id="aFat" accept=".xlsx,.xlsm,.xls">
       <div id="aFatOut"></div>
     </div>
@@ -268,7 +270,7 @@ function vAdmin() {
       <input type="file" id="aRotFile" accept=".xlsx,.xls,.csv"><div id="aRotOut"></div>
     </div>
     <div class="card stack"><h3>4. Reprocessar cruzamento</h3>
-      <div class="muted small">Refaz o cruzamento com o consolidado para registros que ainda não encontraram a NF (ex.: lançados antes de subir o consolidado do mês).</div>
+      <div class="muted small">Revisa todos os registros contra o consolidado atual: cruza as NFs que ainda não tinham sido encontradas e atualiza canal, cliente e transportadora das que mudaram. Roda sozinho sempre que um consolidado é enviado.</div>
       <div><button class="btn" id="aRecross">Reprocessar todos os meses</button></div><div id="aRecOut" class="muted small"></div>
     </div>
   </div>
@@ -383,16 +385,20 @@ function vAdmin() {
       const wb = await readFile(f); const p = parseConsolidado(wb);
       const tabela = `<div class="tbl-wrap" style="max-height:none"><table><thead><tr><th>Aba</th><th>Canal</th><th>Transp.</th><th class="num">NFs</th></tr></thead><tbody>${p.porAba.map((a) => `<tr><td>${esc(a.aba)}</td><td>${esc(a.canal)}</td><td>${esc(a.transp)}</td><td class="num">${a.obs ? '<span class="muted small">' + esc(a.obs) + '</span>' : fNum(a.n)}</td></tr>`).join('')}
         <tr><td colspan="3"><b>Total</b>${p.de ? ` · faturamento de ${fD(p.de)} a ${fD(p.ate)}` : ''}</td><td class="num"><b>${fNum(p.rows.length)}</b></td></tr></tbody></table></div>`;
+      const abasNd = p.porAba.filter((a) => a.nd);
+      const avisoNd = abasNd.length ? `<div class="alert crit"><div>⚠ ${abasNd.map((a) => `<b>${esc(a.aba)}</b>`).join(', ')}: o canal não foi reconhecido pelo nome da aba (${fNum(abasNd.reduce((s2, a) => s2 + a.nd, 0))} NFs ficariam "sem canal"). O nome da aba precisa ter <b>V.D</b>, <b>VET</b> ou <b>PROMOCIONAL</b> (ex.: "V.D DESCALVADO 2026"). Renomeie e envie de novo.</div></div>` : '';
+      S.fatAviso = avisoNd;
       if (!p.rows.length) { out.innerHTML = tabela + '<div class="alert crit">Nenhuma NF encontrada no arquivo. Confira se é o FATURAMENTO_CONSOLIDADO e se as abas têm a coluna "Nota Fiscal".</div>'; return; }
-      out.innerHTML = tabela + `<div class="alert info" id="aFatSt">Enviando ${fNum(p.rows.length)} NFs…</div><div class="progress" id="aFatPg"><div></div></div>`;
+      out.innerHTML = tabela + avisoNd + `<div class="alert info" id="aFatSt">Enviando ${fNum(p.rows.length)} NFs…</div><div class="progress" id="aFatPg"><div></div></div>`;
       const CH = 2500;
       for (let i = 0; i < p.rows.length; i += CH) { await api('fat-upload', { rows: p.rows.slice(i, i + CH) }); $('#aFatPg div').style.width = Math.min(100, Math.round((i + CH) / p.rows.length * 100)) + '%'; }
       const j = await api('fat-finish', { stats: p.stats, arquivo: f.name, linhas: p.rows.length, de: p.de, ate: p.ate });
       S.fatMeta = j.meta; S.fatStats = null;
       $('#aFatSt').textContent = 'Consolidado carregado. Atualizando o cruzamento dos registros…';
-      await recrossAll();
-      toast(`Consolidado carregado: ${fNum(j.meta.total)} NFs na base`);
+      const t = await recrossAll();
+      toast(`Consolidado carregado: ${fNum(j.meta.total)} NFs · ${fNum(t.upd)} registro(s) atualizado(s)`);
       vAdmin();
+      if ($('#aRecOut') && S.ultimoRecross) $('#aRecOut').textContent = S.ultimoRecross;
     } catch (err) { out.innerHTML = `<div class="alert crit">${esc(err.message)}</div>`; console.error(err); }
   };
 
@@ -420,8 +426,13 @@ function vAdmin() {
   };
 }
 async function recrossAll() {
-  const b = await api('bootstrap'); let ver = 0, cz = 0;
-  for (const m of b.months) { const j = await api('recross', { m }); ver += j.verificados; cz += j.cruzados; if ($('#aRecOut')) $('#aRecOut').textContent = `${fMes(m)}… ${fNum(cz)} cruzados de ${fNum(ver)} pendentes de cruzamento`; }
-  invalidate();
-  if ($('#aRecOut')) $('#aRecOut').textContent = `Concluído: ${fNum(cz)} registros cruzaram agora · ${fNum(ver - cz)} continuam sem NF no consolidado (geralmente notas fora do período do arquivo).`;
+  const b = await api('bootstrap?lite=1'); const t = { ver: 0, upd: 0, cz: 0, canal: 0, sem: 0 };
+  const out = (txt) => { if ($('#aRecOut')) $('#aRecOut').textContent = txt; if ($('#aFatSt')) $('#aFatSt').textContent = txt; };
+  for (const m of b.months) {
+    const j = await api('recross', { m }); t.ver += j.verificados; t.upd += j.atualizados || 0; t.cz += j.cruzados || 0; t.canal += j.mudouCanal || 0; t.sem += j.semFat || 0;
+    out(`Reprocessando ${fMes(m)}… ${fNum(t.upd)} registro(s) atualizado(s) de ${fNum(t.ver)}`);
+  }
+  invalidate(); S.fatStats = null;
+  const msg = `Concluído: ${fNum(t.ver)} registros revisados · ${fNum(t.upd)} atualizados (${fNum(t.cz)} cruzaram pela 1ª vez · ${fNum(t.canal)} mudaram de canal) · ${fNum(t.sem)} sem NF no consolidado.`;
+  out(msg); S.ultimoRecross = msg; return t;
 }

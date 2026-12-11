@@ -341,3 +341,10 @@ main.full{max-width:none;padding:0;height:100vh;overflow:hidden}
 .tr-sel.falta{border-color:var(--crit);box-shadow:0 0 0 1px var(--crit)}
 .als-in{margin-top:2px;line-height:1.7;white-space:normal}
 .als-in .al{font-size:10px}
+
+/* grupos promocional / sem canal */
+.grp[data-g=PROMO] .grp-h{background:#e8f6f0}
+.grp[data-g=ND] .grp-h{background:#f0efec}
+.grp[data-g=OUTROS] .grp-h{background:#f0efec}
+.alert{display:block} .alert > div{display:block}
+.grp[data-g=ND] .grp-n::after{content:" · NF fora do consolidado ou aba sem canal no nome";font-weight:400;font-size:12px;color:var(--ink3)}
